@@ -6,7 +6,7 @@ Every trial is a new random 8-digit sequence that uses all five digits (1–5), 
 
 1. Preview (1600 ms): the effector symbol and the first *w* digits are shown, the rest as `*`.
 2. Go tone. Each press or syllable onset reveals the next digit, so *w* digits ahead stay visible.
-3. The trial ends when all fingers are released after the last press, or at the offset of the last syllable. Speech trials stop at 7000 ms after the go tone.
+3. The trial ends when all fingers are released after the last press, or at the offset of the last syllable. Speech trials have no time limit; the experimenter can end one with space.
 
 Window sizes: 1, 2, 3, 4, 5, 8 (8 = whole sequence visible), mixed within each block. Each block uses one effector, and blocks alternate between effectors. Odd subjects start day 1 with speech and even subjects with the hand; day 2 starts with the other effector.
 
@@ -35,6 +35,6 @@ Effector codes in the `.dat` files: 0 = speech, 2 = right hand. Speech onsets an
 
 - In the `.dat` files `pressTime` is the press or syllable onset and `releaseTime` the release or syllable offset, in ms from cue onset. `utils.add_timing` adds `IPI1..7` (onset to onset) and `dur1..8` (onset to offset).
 - `RT` is from the go tone to the first press / onset; `ET = RT + MT` ends at the last release / offset. `meanIOI` = MT / 7.
-- Speech trials that reached the time limit have `timingError = 1` (`timeout` in `utils`); they are not errors.
-- Timing analyses use correct trials (`isError = 0`, no movement before the go tone), median per subject and condition.
+- Speech trials ended by the experimenter have `timingError = 1` (`skipped` in `utils`). They are not errors, but their ET is the experimenter's keypress, so timing analyses leave them out.
+- Timing analyses use correct trials (`isError = 0`, not skipped, no movement before the go tone), median per subject and condition.
 - Effective horizon: per subject and effector, median `meanIOI` against window size is fitted with asymptote + gain · exp(−(w − 1) / τ); the effective horizon is the window size where 95% of the benefit of seeing ahead is reached.

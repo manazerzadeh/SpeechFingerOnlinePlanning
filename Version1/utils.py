@@ -72,13 +72,13 @@ def add_timing(trials: pd.DataFrame) -> pd.DataFrame:
 
 def label_trials(trials: pd.DataFrame) -> pd.DataFrame:
     """Drop familiarization blocks and classifier calibration trials; add `effector_name`, `day`,
-    `timeout` (speech trial reached execTime; not an error) and `meanIOI` (MT / 7: mean
+    `skipped` (speech trial ended by the experimenter; not an error) and `meanIOI` (MT / 7: mean
     interval between successive onsets)."""
     trials = trials[~trials["BN"].isin(FAMILIARIZATION_BLOCKS) & (trials["isCalib"] == 0)].reset_index(drop=True)
     trials["day"] = trials["BN"].map(lambda bn: next(d for d, blocks in DAY_BLOCKS.items() if bn in blocks))
     trials["meanIOI"] = trials["MT"] / (seq_length - 1)
     trials["effector_name"] = pd.Categorical(trials["effector"].map(EFFECTORS), EFFECTOR_ORDER)
-    trials["timeout"] = trials["timingError"].astype(int)
+    trials["skipped"] = trials["timingError"].astype(int)
     return trials
 
 
@@ -88,8 +88,8 @@ def load_trials(subjects) -> pd.DataFrame:
 
 
 def correct_trials(trials: pd.DataFrame) -> pd.DataFrame:
-    """Trials without an error and without a movement before the go cue."""
-    return trials[(trials["isError"] == 0) & (trials["isCross"] == 0)]
+    """Trials without an error, not skipped by the experimenter and without a movement before the go cue."""
+    return trials[(trials["isError"] == 0) & (trials["skipped"] == 0) & (trials["isCross"] == 0)]
 
 
 def melt_elements(trials: pd.DataFrame) -> pd.DataFrame:
@@ -98,7 +98,7 @@ def melt_elements(trials: pd.DataFrame) -> pd.DataFrame:
     Columns: trial keys, `N` (position 1..8), `cued`, `response`, `onset`, `offset`, `duration`
     and `IOI` (onset of N - onset of N-1; for N = 1 the RT).
     """
-    keys = ["SubNum", "BN", "TN", "effector_name", "windowSize", "cue", "isError", "timeout", "RT"]
+    keys = ["SubNum", "BN", "TN", "effector_name", "windowSize", "cue", "isError", "skipped", "RT"]
     rows = []
     for n in range(1, seq_length + 1):
         part = trials[keys].copy()
