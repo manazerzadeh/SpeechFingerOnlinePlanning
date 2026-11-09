@@ -1,0 +1,154 @@
+"""Data loading, trial labelling and statistics for SpeechFingerOnlinePlanning version 1 (SFOP1)."""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pingouin as pg
+
+repo_root = Path(__file__).resolve().parent
+
+# The data folder is looked up locally first, then on the lab server.
+_data_root_candidates = [
+    repo_root / "SFOP1",
+    Path(r"Y:\data\SpeechFingerOnlinePlanning\raw\SFOP1"),
+]
+data_root = next((p for p in _data_root_candidates if p.exists()), None)
+dat_prefix = "SpeechFingerOnlinePlanning"
+
+
+# ----------------------------------------------------------------------------
+# Experiment design
+# ----------------------------------------------------------------------------
+
+seq_length = 8
+WINDOW_SIZES = [1, 2, 3, 4, 8]  # 8 = whole sequence visible
+
+# Effector codes used in the .dat files.
+EFFECTORS = {0: "speech", 2: "hand"}
+EFFECTOR_ORDER = ["speech", "hand"]
+
+# Block 1 is familiarization and is left out of the analysis.
+FAMILIARIZATION_BLOCKS = [1]
+
+
+# ----------------------------------------------------------------------------
+# Loading
+# ----------------------------------------------------------------------------
+
+def read_dat_file(path) -> pd.DataFrame:
+    """Read one subject's .dat file; `cue` is kept as a string."""
+    return pd.read_csv(
+        path, sep="\t", usecols=lambda c: not c.startswith("Unnamed"), index_col=False,
+        dtype={"cue": str},
+    )
+
+
+def read_subject(sub: int) -> pd.DataFrame:
+    if data_root is None:
+        raise FileNotFoundError(
+            "SFOP1 data folder not found. Put it at Version1/SFOP1 or mount the lab server."
+        )
+    return read_dat_file(data_root / f"{dat_prefix}_{sub}.dat")
+
+
+def add_timing(trials: pd.DataFrame) -> pd.DataFrame:
+    """Add inter-onset intervals and durations of each press / syllable.
+
+    IPI1..7: onset of element i+1 - onset of element i (press or syllable onset).
+    dur1..8: release - press for the hand, offset - onset for speech. Missing offsets
+    or releases (time 0) give NaN.
+    """
+    for i in range(1, seq_length):
+        trials[f"IPI{i}"] = trials[f"pressTime{i + 1}"] - trials[f"pressTime{i}"]
+    for i in range(1, seq_length + 1):
+        on, off = trials[f"pressTime{i}"], trials[f"releaseTime{i}"]
+        trials[f"dur{i}"] = (off - on).where((on > 0) & (off > 0))
+    return trials
+
+
+def label_trials(trials: pd.DataFrame) -> pd.DataFrame:
+    """Drop familiarization blocks and classifier calibration trials; add `effector_name`
+    and `timeout` (speech trial reached execTime; not an error)."""
+    trials = trials[~trials["BN"].isin(FAMILIARIZATION_BLOCKS) & (trials["isCalib"] == 0)].reset_index(drop=True)
+    trials["effector_name"] = pd.Categorical(trials["effector"].map(EFFECTORS), EFFECTOR_ORDER)
+    trials["timeout"] = trials["timingError"].astype(int)
+    return trials
+
+
+def load_trials(subjects) -> pd.DataFrame:
+    """All trials of `subjects`, labelled (see `label_trials`) and with timing columns (see `add_timing`)."""
+    return label_trials(add_timing(pd.concat([read_subject(s) for s in subjects], ignore_index=True)))
+
+
+def correct_trials(trials: pd.DataFrame) -> pd.DataFrame:
+    """Trials without an error and without a movement before the go cue."""
+    return trials[(trials["isError"] == 0) & (trials["isCross"] == 0)]
+
+
+def melt_elements(trials: pd.DataFrame) -> pd.DataFrame:
+    """One row per element (press or syllable) of every trial.
+
+    Columns: trial keys, `N` (position 1..8), `cued`, `response`, `onset`, `offset`, `duration`
+    and `IOI` (onset of N - onset of N-1; for N = 1 the RT).
+    """
+    keys = ["SubNum", "BN", "TN", "effector_name", "windowSize", "cue", "isError", "timeout", "RT"]
+    rows = []
+    for n in range(1, seq_length + 1):
+        part = trials[keys].copy()
+        part["N"] = n
+        part["cued"] = trials[f"press{n}"]
+        part["response"] = trials[f"response{n}"]
+        part["onset"] = trials[f"pressTime{n}"]
+        part["offset"] = trials[f"releaseTime{n}"]
+        part["duration"] = trials[f"dur{n}"]
+        part["IOI"] = trials["RT"] if n == 1 else trials[f"IPI{n - 1}"]
+        rows.append(part)
+    return pd.concat(rows, ignore_index=True).sort_values(["SubNum", "BN", "TN", "N"]).reset_index(drop=True)
+
+
+# ----------------------------------------------------------------------------
+# Summaries and statistics
+# ----------------------------------------------------------------------------
+
+def error_rates(trials: pd.DataFrame) -> pd.DataFrame:
+    """Error rate (%) per subject, effector and window size."""
+    return (trials.groupby(["SubNum", "effector_name", "windowSize"], observed=True)["isError"]
+            .mean().mul(100).rename("errorRate").reset_index())
+
+
+def median_per_condition(trials: pd.DataFrame, measure: str = "ET") -> pd.DataFrame:
+    """Median `measure` of correct trials per subject, effector and window size."""
+    return (correct_trials(trials)
+            .groupby(["SubNum", "effector_name", "windowSize"], observed=True)[measure]
+            .median().reset_index())
+
+
+def median_per_position(elements: pd.DataFrame, measure: str = "IOI") -> pd.DataFrame:
+    """Median `measure` of the elements of correct trials per subject, effector, window size and position."""
+    ok = elements[elements["isError"] == 0]
+    return (ok.groupby(["SubNum", "effector_name", "windowSize", "N"], observed=True)[measure]
+            .median().reset_index())
+
+
+def horizon_anova(per_condition: pd.DataFrame, measure: str = "ET") -> pd.DataFrame:
+    """Repeated-measures ANOVA of `measure` with factors effector and window size."""
+    return pg.rm_anova(data=per_condition, dv=measure, within=["effector_name", "windowSize"],
+                       subject="SubNum", detailed=True)
+
+
+def horizon_benefit(per_condition: pd.DataFrame, measure: str = "ET") -> pd.DataFrame:
+    """Paired t-tests of successive window sizes (w vs next larger w) within each effector."""
+    rows = []
+    for eff, df in per_condition.groupby("effector_name", observed=True):
+        wide = df.pivot(index="SubNum", columns="windowSize", values=measure)
+        sizes = [w for w in WINDOW_SIZES if w in wide.columns]
+        for a, b in zip(sizes[:-1], sizes[1:]):
+            pair = wide[[a, b]].dropna()
+            if len(pair) < 2:
+                continue
+            res = pg.ttest(pair[a], pair[b], paired=True)
+            rows.append({"effector": eff, "comparison": f"{a} vs {b}", "n": len(pair),
+                         "mean_diff": (pair[a] - pair[b]).mean(),
+                         "T": res["T"].iloc[0], "p": res.filter(regex=r"^p[-_]val$").iloc[0, 0]})
+    return pd.DataFrame(rows)
