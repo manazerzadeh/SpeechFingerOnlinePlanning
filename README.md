@@ -6,7 +6,7 @@ How far ahead do we plan sequences of finger presses and of spoken digits? On ev
 
 | Folder | Design | Status |
 |--------|--------|--------|
-| [Version1](Version1/) | Window sizes 1, 2, 3, 4, 8; speech and right hand mixed within blocks; random sequences without repeated digits or runs of three. | Setting up. |
+| [Version1](Version1/) | Window sizes 1, 2, 3, 4, 5, 8; one effector per block, window sizes mixed within blocks; two days; random sequences that use all five digits, without repeated digits or runs of three. | Setting up. |
 
 The experiment code is in robotcode: `projects/SpeechFingerOnlinePlanning/SFOP1/`.
 

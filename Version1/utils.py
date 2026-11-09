@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pingouin as pg
+from scipy.optimize import curve_fit
 
 repo_root = Path(__file__).resolve().parent
 
@@ -22,14 +23,16 @@ dat_prefix = "SpeechFingerOnlinePlanning"
 # ----------------------------------------------------------------------------
 
 seq_length = 8
-WINDOW_SIZES = [1, 2, 3, 4, 8]  # 8 = whole sequence visible
+WINDOW_SIZES = [1, 2, 3, 4, 5, 8]  # 8 = whole sequence visible
 
 # Effector codes used in the .dat files.
 EFFECTORS = {0: "speech", 2: "hand"}
 EFFECTOR_ORDER = ["speech", "hand"]
 
-# Block 1 is familiarization and is left out of the analysis.
-FAMILIARIZATION_BLOCKS = [1]
+# Blocks 1-2 (day 1) are familiarization, one per effector, and are left out of the analysis.
+# Each block uses one effector; see TargetFileMaker.ipynb.
+FAMILIARIZATION_BLOCKS = [1, 2]
+DAY_BLOCKS = {1: range(1, 11), 2: range(11, 19)}
 
 
 # ----------------------------------------------------------------------------
@@ -68,9 +71,12 @@ def add_timing(trials: pd.DataFrame) -> pd.DataFrame:
 
 
 def label_trials(trials: pd.DataFrame) -> pd.DataFrame:
-    """Drop familiarization blocks and classifier calibration trials; add `effector_name`
-    and `timeout` (speech trial reached execTime; not an error)."""
+    """Drop familiarization blocks and classifier calibration trials; add `effector_name`, `day`,
+    `timeout` (speech trial reached execTime; not an error) and `meanIOI` (MT / 7: mean
+    interval between successive onsets)."""
     trials = trials[~trials["BN"].isin(FAMILIARIZATION_BLOCKS) & (trials["isCalib"] == 0)].reset_index(drop=True)
+    trials["day"] = trials["BN"].map(lambda bn: next(d for d, blocks in DAY_BLOCKS.items() if bn in blocks))
+    trials["meanIOI"] = trials["MT"] / (seq_length - 1)
     trials["effector_name"] = pd.Categorical(trials["effector"].map(EFFECTORS), EFFECTOR_ORDER)
     trials["timeout"] = trials["timingError"].astype(int)
     return trials
@@ -151,4 +157,29 @@ def horizon_benefit(per_condition: pd.DataFrame, measure: str = "ET") -> pd.Data
             rows.append({"effector": eff, "comparison": f"{a} vs {b}", "n": len(pair),
                          "mean_diff": (pair[a] - pair[b]).mean(),
                          "T": res["T"].iloc[0], "p": res.filter(regex=r"^p[-_]val$").iloc[0, 0]})
+    return pd.DataFrame(rows)
+
+
+def _horizon_curve(w, asymptote, gain, tau):
+    return asymptote + gain * np.exp(-(w - 1) / tau)
+
+
+def effective_horizon(per_condition: pd.DataFrame, measure: str = "meanIOI", criterion: float = 0.95) -> pd.DataFrame:
+    """Fit `measure` = asymptote + gain * exp(-(w - 1) / tau) per subject and effector.
+
+    The effective horizon is the window size at which `criterion` of the total benefit of seeing
+    ahead (w = 1 to w -> infinity) is reached: 1 + tau * ln(1 / (1 - criterion)). Fits that fail
+    give NaN.
+    """
+    rows = []
+    for (sub, eff), df in per_condition.groupby(["SubNum", "effector_name"], observed=True):
+        w, y = df["windowSize"].to_numpy(float), df[measure].to_numpy(float)
+        try:
+            (a, g, tau), _ = curve_fit(_horizon_curve, w, y, p0=[y.min(), y.max() - y.min(), 1.0],
+                                       bounds=([0, 0, 0.05], [np.inf, np.inf, 20]))
+            horizon = 1 + tau * np.log(1 / (1 - criterion))
+        except RuntimeError:
+            a = g = tau = horizon = np.nan
+        rows.append({"SubNum": sub, "effector_name": eff, "asymptote": a, "gain": g, "tau": tau,
+                     "effectiveHorizon": horizon})
     return pd.DataFrame(rows)
