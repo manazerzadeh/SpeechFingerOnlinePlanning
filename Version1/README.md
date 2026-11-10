@@ -16,7 +16,7 @@ Window sizes: 1, 2, 3, 4, 5, 8 (8 = whole sequence visible), mixed within each b
 | 3–10 | 1 | test, alternating effectors | 36: 6 window sizes × 6 |
 | 11–18 | 2 | test, alternating effectors | 36 |
 
-Every speech block starts with 5 classifier calibration trials (`isCalib` = 1), which are excluded from analysis. Over both days each subject has 48 test trials per effector × window size.
+Every speech block starts with 1 classifier calibration trial (`isCalib` = 1), which is excluded from analysis. Over both days each subject has 48 test trials per effector × window size.
 
 Effector codes in the `.dat` files: 0 = speech, 2 = right hand. Speech onsets and offsets come online from the speech classifier (see `ClassifierProtocol.md` in the robotcode project).
 
