@@ -1,6 +1,6 @@
 # SpeechFingerOnlinePlanning
 
-How far ahead do we plan sequences of finger presses and of spoken digits? On every trial, subjects press (right hand) or say (speech) a random 8-digit sequence (digits 1–5). Only the next few digits are visible: with window size *w*, the first *w* digits are shown and each press or syllable onset reveals one more. Comparing performance across window sizes shows how much each effector benefits from seeing ahead, and the timing within the sequence shows how planning and execution overlap.
+How far ahead do we plan sequences of finger presses and of spoken digits? On every trial, subjects press (right hand) or say (speech) a random 8-digit sequence (digits 1–5 for the hand, 2–6 for speech). Only the next few digits are visible: with window size *w*, the first *w* digits are shown and each press or syllable onset reveals one more. Comparing performance across window sizes shows how much each effector benefits from seeing ahead, and the timing within the sequence shows how planning and execution overlap.
 
 ## Versions
 

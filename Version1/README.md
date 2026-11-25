@@ -2,7 +2,7 @@
 
 ## Design
 
-Every trial is a new random 8-digit sequence that uses all five digits (1–5), with no repeated digit (e.g. `11`) and no run of three (e.g. `123`, `321`), produced with the right hand (`#`) or spoken (`$`).
+Every trial is a new random 8-digit sequence that uses all five digits, with no repeated digit (e.g. `11`) and no run of three (e.g. `123`, `321`), produced with the right hand (`#`, digits 1–5 = fingers) or spoken (`$`, digits 2–6). Speech sequences are drawn the same way and shifted by +1, because a syllable onset is easier to classify when the digit starts with a consonant (all of 2–6, but not 1).
 
 1. Preview (1600 ms): the effector symbol and the first *w* digits are shown, the rest as `*`.
 2. Go tone. Each press or syllable onset reveals the next digit, so *w* digits ahead stay visible.
