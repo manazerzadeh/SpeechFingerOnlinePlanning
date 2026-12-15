@@ -1,6 +1,7 @@
 """Figure style and plots for SpeechFingerOnlinePlanning version 1 (SFOP1)."""
 
 import matplotlib.pyplot as plt
+import numpy as np
 import seaborn as sns
 from matplotlib import rcParams
 
@@ -66,18 +67,20 @@ def plot_horizon(per_condition, y="ET", ylabel=None, ax=None):
 
 
 def plot_blocks(trials, y="ET", ylabel=None, ax=None):
-    """Median `y` of correct trials across blocks, one line per effector (mean +/- SE across subjects)."""
+    """Median `y` of correct trials in each subject's 1st, 2nd, ... test block of each effector,
+    one line per effector (mean +/- SE across subjects). Blocks alternate between effectors and
+    half of the subjects start with each, so block numbers are counted within each effector."""
     if ax is None:
         _, ax = plt.subplots()
     per_block = (utils.correct_trials(trials)
-                 .groupby(["SubNum", "BN", "effector_name"], observed=True)[y].median().reset_index())
+                 .groupby(["SubNum", "effectorBlock", "effector_name"], observed=True)[y].median().reset_index())
     sns.pointplot(
-        data=per_block, x="BN", y=y,
+        data=per_block, x="effectorBlock", y=y,
         hue="effector_name", hue_order=utils.EFFECTOR_ORDER, palette=EFFECTOR_COLORS,
         dodge=0.2, errorbar="se", ax=ax,
     )
     _relabel_effector_legend(ax)
-    ax.set(xlabel="Block", ylabel=ylabel or y)
+    ax.set(xlabel="Test block of the effector", ylabel=ylabel or y)
     sns.despine(ax=ax, trim=True)
     return ax
 
@@ -96,3 +99,32 @@ def plot_by_position(per_position, y="IOI", ylabel=None):
         ax.set_title(EFFECTOR_TITLES[eff])
     g.legend.set_title("Window size")
     return g
+
+
+def plot_horizon_fit(per_condition, fits, y="meanIOI", ylabel=None, ax=None):
+    """Data and fitted exponential against window size, one colour per effector.
+
+    Points: mean +/- SE across subjects of each subject's median `y`. Line: mean across subjects
+    of each subject's fitted curve (`utils.effective_horizon`). Triangles on the x axis: mean
+    effective horizon. The x axis is linear in window size, so 8 sits three steps after 5.
+    """
+    if ax is None:
+        _, ax = plt.subplots()
+    w_grid = np.linspace(1, max(utils.WINDOW_SIZES), 200)
+    for i, eff in enumerate(utils.EFFECTOR_ORDER):
+        color = EFFECTOR_COLORS[eff]
+        data = per_condition[per_condition["effector_name"] == eff]
+        summary = data.groupby("windowSize")[y].agg(["mean", "sem"])
+        offset = (i - 0.5) * 0.1
+        ax.errorbar(summary.index + offset, summary["mean"], yerr=summary["sem"], fmt="o", color=color,
+                    capsize=0, label=EFFECTOR_TITLES[eff])
+        f = fits[(fits["effector_name"] == eff)].dropna(subset=["tau"])
+        curves = np.array([utils.horizon_curve(w_grid, r.asymptote, r.gain, r.tau) for r in f.itertuples()])
+        ax.plot(w_grid, curves.mean(axis=0), color=color)
+        ax.plot(f["effectiveHorizon"].mean(), 0, marker="^", color=color, markersize=8,
+                transform=ax.get_xaxis_transform(), clip_on=False)
+    ax.set_xticks(utils.WINDOW_SIZES)
+    ax.set(xlabel="Window size (digits visible)", ylabel=ylabel or y)
+    ax.legend(title="Effector", frameon=False)
+    sns.despine(ax=ax, trim=True)
+    return ax

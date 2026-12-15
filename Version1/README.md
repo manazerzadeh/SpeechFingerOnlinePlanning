@@ -34,9 +34,10 @@ Effector codes in the `.dat` files: 0 = speech, 2 = right hand. Speech onsets an
 ## Data notes
 
 - `utils.read_dat_file` keeps one run per block: the last run of a re-run block, and no runs recorded after a later block (e.g. classifier tests after the session). The header line that the experiment writes again on every run of block 1 is dropped.
-- Subject 1 was run with digits 1–5 (before the switch to 2–6).
-- In the `.dat` files `pressTime` is the press or syllable onset and `releaseTime` the release or syllable offset, in ms from cue onset. `utils.add_timing` adds `IPI1..7` (onset to onset) and `dur1..8` (onset to offset).
-- `RT` is from the go tone to the first press / onset; `ET = RT + MT` ends at the last release / offset. `meanIOI` = MT / 7.
-- Speech trials ended by the experimenter have `timingError = 1` (`skipped` in `utils`). They are not errors, but their ET is the experimenter's keypress, so timing analyses leave them out.
+- Subject 1 is excluded from all analyses (`utils.EXCLUDED_SUBJECTS`): run with digits 1–5 before the switch to 2–6, and 37% of speech trials ended by the experimenter.
+- In the `.dat` files `pressTime` is the press or syllable onset and `releaseTime` the release or syllable offset, in ms from cue onset. `utils.add_timing` adds `IPI1..7` (onset to onset), `dur1..8` (onset to offset) and `gap1..7` (offset to next onset), so IPI = dur + gap; `meanIOI`, `meanDur` and `meanGap` are their means over the 7 transitions.
+- `RT` is from the go tone to the first press / onset; `ET = RT + MT` ends at the last release / offset.  MT = 7 · `meanIOI` + duration of the last element.
+- Speech trials ended by the experimenter have `timingError = 1` (`skipped` in `utils`). Their ET is the experimenter's keypress, so timing analyses leave them out. Error rates leave them out too, unless they were also marked with `e`.
 - Timing analyses use correct trials (`isError = 0`, not skipped, no movement before the go tone), median per subject and condition.
-- Effective horizon: per subject and effector, median `meanIOI` against window size is fitted with asymptote + gain · exp(−(w − 1) / τ); the effective horizon is the window size where 95% of the benefit of seeing ahead is reached.
+- Effective horizon: per subject and effector, median `meanIOI` against window size is fitted by least squares with asymptote + gain · exp(−(w − 1) / τ); the effective horizon is the window size where 95% of the drop from w = 1 to the asymptote is reached, 1 + τ · ln 20.
+- ET across blocks is plotted by each subject's 1st–4th test block of each effector, since effector order differs between odd and even subjects.

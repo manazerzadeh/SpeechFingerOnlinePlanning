@@ -34,6 +34,11 @@ EFFECTOR_ORDER = ["speech", "hand"]
 FAMILIARIZATION_BLOCKS = [1, 2]
 DAY_BLOCKS = {1: range(1, 11), 2: range(11, 19)}
 
+# Subjects left out of every analysis (`load_trials` drops them).
+EXCLUDED_SUBJECTS = {
+    1: "run with digits 1-5 before the switch to 2-6; 37% of speech trials ended by the experimenter",
+}
+
 
 # ----------------------------------------------------------------------------
 # Loading
@@ -78,34 +83,46 @@ def read_subject(sub: int) -> pd.DataFrame:
 
 
 def add_timing(trials: pd.DataFrame) -> pd.DataFrame:
-    """Add inter-onset intervals and durations of each press / syllable.
+    """Add the timing of each element (press or syllable) and of the transitions between them.
 
-    IPI1..7: onset of element i+1 - onset of element i (press or syllable onset).
-    dur1..8: release - press for the hand, offset - onset for speech. Missing offsets
-    or releases (time 0) give NaN.
+    IPI1..7: inter-onset interval, onset of element i+1 - onset of element i.
+    dur1..8: duration, release - press for the hand, offset - onset for speech.
+    gap1..7: onset of element i+1 - offset of element i (negative when the next press starts
+    before the previous key is released). IPI_i = dur_i + gap_i.
+    meanIOI, meanDur, meanGap: means over the 7 transitions (elements 1-7), so
+    meanIOI = meanDur + meanGap = (onset 8 - onset 1) / 7.
+    Missing onsets or offsets (time 0) give NaN.
     """
-    for i in range(1, seq_length):
-        trials[f"IPI{i}"] = trials[f"pressTime{i + 1}"] - trials[f"pressTime{i}"]
+    on = {i: trials[f"pressTime{i}"].where(trials[f"pressTime{i}"] > 0) for i in range(1, seq_length + 1)}
+    off = {i: trials[f"releaseTime{i}"].where(trials[f"releaseTime{i}"] > 0) for i in range(1, seq_length + 1)}
+    timing = pd.DataFrame(index=trials.index)
     for i in range(1, seq_length + 1):
-        on, off = trials[f"pressTime{i}"], trials[f"releaseTime{i}"]
-        trials[f"dur{i}"] = (off - on).where((on > 0) & (off > 0))
-    return trials
+        timing[f"dur{i}"] = off[i] - on[i]
+    for i in range(1, seq_length):
+        timing[f"IPI{i}"] = on[i + 1] - on[i]
+        timing[f"gap{i}"] = on[i + 1] - off[i]
+    transitions = range(1, seq_length)
+    for name, prefix in [("meanIOI", "IPI"), ("meanDur", "dur"), ("meanGap", "gap")]:
+        timing[name] = timing[[f"{prefix}{i}" for i in transitions]].mean(axis=1, skipna=False)
+    return pd.concat([trials, timing], axis=1)
 
 
 def label_trials(trials: pd.DataFrame) -> pd.DataFrame:
     """Drop familiarization blocks and classifier calibration trials; add `effector_name`, `day`,
-    `skipped` (speech trial ended by the experimenter; not an error) and `meanIOI` (MT / 7: mean
-    interval between successive onsets)."""
-    trials = trials[~trials["BN"].isin(FAMILIARIZATION_BLOCKS) & (trials["isCalib"] == 0)].reset_index(drop=True)
+    `skipped` (speech trial ended by the experimenter; not an error unless also marked with `e`)
+    and `effectorBlock` (1, 2, ... = first, second, ... test block of that effector for the subject)."""
+    trials = trials[~trials["BN"].isin(FAMILIARIZATION_BLOCKS) & (trials["isCalib"] == 0)].reset_index(drop=True).copy()
     trials["day"] = trials["BN"].map(lambda bn: next(d for d, blocks in DAY_BLOCKS.items() if bn in blocks))
-    trials["meanIOI"] = trials["MT"] / (seq_length - 1)
     trials["effector_name"] = pd.Categorical(trials["effector"].map(EFFECTORS), EFFECTOR_ORDER)
     trials["skipped"] = trials["timingError"].astype(int)
+    trials["effectorBlock"] = trials.groupby(["SubNum", "effector"])["BN"].rank(method="dense").astype(int)
     return trials
 
 
 def load_trials(subjects) -> pd.DataFrame:
-    """All trials of `subjects`, labelled (see `label_trials`) and with timing columns (see `add_timing`)."""
+    """All trials of `subjects` except `EXCLUDED_SUBJECTS`, labelled (see `label_trials`) and with
+    timing columns (see `add_timing`)."""
+    subjects = [s for s in subjects if s not in EXCLUDED_SUBJECTS]
     return label_trials(add_timing(pd.concat([read_subject(s) for s in subjects], ignore_index=True)))
 
 
@@ -117,8 +134,8 @@ def correct_trials(trials: pd.DataFrame) -> pd.DataFrame:
 def melt_elements(trials: pd.DataFrame) -> pd.DataFrame:
     """One row per element (press or syllable) of every trial.
 
-    Columns: trial keys, `N` (position 1..8), `cued`, `response`, `onset`, `offset`, `duration`
-    and `IOI` (onset of N - onset of N-1; for N = 1 the RT).
+    Columns: trial keys, `N` (position 1..8), `cued`, `response`, `onset`, `offset`, `duration`,
+    `gap` (to the next onset; NaN for N = 8) and `IOI` (onset of N - onset of N-1; for N = 1 the RT).
     """
     keys = ["SubNum", "BN", "TN", "effector_name", "windowSize", "cue", "isError", "skipped", "RT"]
     rows = []
@@ -130,6 +147,7 @@ def melt_elements(trials: pd.DataFrame) -> pd.DataFrame:
         part["onset"] = trials[f"pressTime{n}"]
         part["offset"] = trials[f"releaseTime{n}"]
         part["duration"] = trials[f"dur{n}"]
+        part["gap"] = trials[f"gap{n}"] if n < seq_length else np.nan
         part["IOI"] = trials["RT"] if n == 1 else trials[f"IPI{n - 1}"]
         rows.append(part)
     return pd.concat(rows, ignore_index=True).sort_values(["SubNum", "BN", "TN", "N"]).reset_index(drop=True)
@@ -140,8 +158,10 @@ def melt_elements(trials: pd.DataFrame) -> pd.DataFrame:
 # ----------------------------------------------------------------------------
 
 def error_rates(trials: pd.DataFrame) -> pd.DataFrame:
-    """Error rate (%) per subject, effector and window size."""
-    return (trials.groupby(["SubNum", "effector_name", "windowSize"], observed=True)["isError"]
+    """Error rate (%) per subject, effector and window size. Trials ended by the experimenter
+    without an error mark are left out (they are neither correct nor errors)."""
+    scored = trials[(trials["skipped"] == 0) | (trials["isError"] == 1)]
+    return (scored.groupby(["SubNum", "effector_name", "windowSize"], observed=True)["isError"]
             .mean().mul(100).rename("errorRate").reset_index())
 
 
@@ -182,7 +202,8 @@ def horizon_benefit(per_condition: pd.DataFrame, measure: str = "ET") -> pd.Data
     return pd.DataFrame(rows)
 
 
-def _horizon_curve(w, asymptote, gain, tau):
+def horizon_curve(w, asymptote, gain, tau):
+    """asymptote + gain * exp(-(w - 1) / tau): the value at w = 1 is asymptote + gain."""
     return asymptote + gain * np.exp(-(w - 1) / tau)
 
 
@@ -197,7 +218,7 @@ def effective_horizon(per_condition: pd.DataFrame, measure: str = "meanIOI", cri
     for (sub, eff), df in per_condition.groupby(["SubNum", "effector_name"], observed=True):
         w, y = df["windowSize"].to_numpy(float), df[measure].to_numpy(float)
         try:
-            (a, g, tau), _ = curve_fit(_horizon_curve, w, y, p0=[y.min(), y.max() - y.min(), 1.0],
+            (a, g, tau), _ = curve_fit(horizon_curve, w, y, p0=[y.min(), y.max() - y.min(), 1.0],
                                        bounds=([0, 0, 0.05], [np.inf, np.inf, 20]))
             horizon = 1 + tau * np.log(1 / (1 - criterion))
         except RuntimeError:
