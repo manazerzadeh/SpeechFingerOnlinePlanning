@@ -232,3 +232,15 @@ def effective_horizon(per_condition: pd.DataFrame, measure: str = "MT", criterio
         rows.append({"SubNum": sub, "effector_name": eff, "asymptote": a, "benefit": g, "tau": tau,
                      "effectiveHorizon": horizon})
     return pd.DataFrame(rows)
+
+
+def compare_effectors(fits: pd.DataFrame, params) -> pd.DataFrame:
+    """Paired t-test speech vs hand for each fitted parameter in `params`."""
+    rows = []
+    for param in params:
+        wide = fits.pivot(index="SubNum", columns="effector_name", values=param).dropna()
+        res = pg.ttest(wide["speech"], wide["hand"], paired=True)
+        rows.append({"parameter": param, "n": len(wide), "speech": wide["speech"].mean(),
+                     "hand": wide["hand"].mean(), "T": res["T"].iloc[0],
+                     "p": res.filter(regex=r"^p[-_]val$").iloc[0, 0], "cohen_d": res["cohen_d"].iloc[0]})
+    return pd.DataFrame(rows)

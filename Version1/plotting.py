@@ -128,3 +128,22 @@ def plot_horizon_fit(per_condition, fits, y="MT", ylabel=None, ax=None):
     ax.legend(title="Effector", frameon=False)
     sns.despine(ax=ax, trim=True)
     return ax
+
+
+def plot_paired_parameters(fits, params, labels=None):
+    """One panel per fitted parameter: each subject's speech and hand values joined by a line,
+    with the mean +/- SE of each effector."""
+    labels = labels or params
+    fig, axes = plt.subplots(1, len(params), figsize=(2.6 * len(params), 3.2))
+    for ax, param, label in zip(np.atleast_1d(axes), params, labels):
+        wide = fits.pivot(index="SubNum", columns="effector_name", values=param)[utils.EFFECTOR_ORDER]
+        for _, row in wide.iterrows():
+            ax.plot([0, 1], row.to_numpy(), color="gray", alpha=0.5, lw=1)
+        for x, eff in enumerate(utils.EFFECTOR_ORDER):
+            ax.errorbar(x, wide[eff].mean(), yerr=wide[eff].sem(), fmt="o", color=EFFECTOR_COLORS[eff],
+                        markersize=8, capsize=0, zorder=3)
+        ax.set(xticks=[0, 1], xticklabels=[EFFECTOR_TITLES[e] for e in utils.EFFECTOR_ORDER],
+               xlim=(-0.4, 1.4), ylabel=label)
+        sns.despine(ax=ax, trim=True)
+    fig.tight_layout()
+    return fig
