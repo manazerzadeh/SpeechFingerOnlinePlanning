@@ -33,6 +33,8 @@ Effector codes in the `.dat` files: 0 = speech, 2 = right hand. Speech onsets an
 
 ## Data notes
 
+- `utils.read_dat_file` keeps one run per block: the last run of a re-run block, and no runs recorded after a later block (e.g. classifier tests after the session). The header line that the experiment writes again on every run of block 1 is dropped.
+- Subject 1 was run with digits 1–5 (before the switch to 2–6).
 - In the `.dat` files `pressTime` is the press or syllable onset and `releaseTime` the release or syllable offset, in ms from cue onset. `utils.add_timing` adds `IPI1..7` (onset to onset) and `dur1..8` (onset to offset).
 - `RT` is from the go tone to the first press / onset; `ET = RT + MT` ends at the last release / offset. `meanIOI` = MT / 7.
 - Speech trials ended by the experimenter have `timingError = 1` (`skipped` in `utils`). They are not errors, but their ET is the experimenter's keypress, so timing analyses leave them out.

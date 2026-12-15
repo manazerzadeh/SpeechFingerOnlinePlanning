@@ -40,11 +40,33 @@ DAY_BLOCKS = {1: range(1, 11), 2: range(11, 19)}
 # ----------------------------------------------------------------------------
 
 def read_dat_file(path) -> pd.DataFrame:
-    """Read one subject's .dat file; `cue` is kept as a string."""
-    return pd.read_csv(
-        path, sep="\t", usecols=lambda c: not c.startswith("Unnamed"), index_col=False,
-        dtype={"cue": str},
-    )
+    """Read one subject's .dat file, keeping one run per block (see `keep_session_runs`).
+
+    The experiment writes the header again every time block 1 is run, so header rows inside
+    the file are dropped. `cue` is kept as a string.
+    """
+    raw = pd.read_csv(path, sep="\t", usecols=lambda c: not c.startswith("Unnamed"),
+                      index_col=False, dtype=str)
+    raw = raw[raw["BN"] != "BN"]
+    numeric = raw.columns.drop("cue")
+    raw[numeric] = raw[numeric].apply(pd.to_numeric)
+    return keep_session_runs(raw.reset_index(drop=True))
+
+
+def keep_session_runs(trials: pd.DataFrame) -> pd.DataFrame:
+    """Keep one run of every block.
+
+    A run is a stretch of consecutive trials of one block (TN counting up from 1). Blocks are run
+    in increasing order, so a run of a block that comes after a later block has been run (e.g. a
+    test of the speech classifier after the session) is dropped. Of repeated runs of a block, the
+    last one is kept.
+    """
+    new_run = (trials["TN"].diff() != 1) | (trials["BN"].diff() != 0)
+    trials = trials.assign(run=new_run.cumsum())
+    runs = trials.groupby("run", sort=True)["BN"].first()
+    in_order = runs >= runs.cummax()
+    kept = runs[in_order].reset_index().groupby("BN")["run"].last()
+    return trials[trials["run"].isin(kept)].drop(columns="run").reset_index(drop=True)
 
 
 def read_subject(sub: int) -> pd.DataFrame:
