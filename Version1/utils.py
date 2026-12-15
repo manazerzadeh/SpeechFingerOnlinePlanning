@@ -159,8 +159,8 @@ def melt_elements(trials: pd.DataFrame) -> pd.DataFrame:
 
 def error_rates(trials: pd.DataFrame) -> pd.DataFrame:
     """Error rate (%) per subject, effector and window size. Trials ended by the experimenter
-    without an error mark are left out (they are neither correct nor errors)."""
-    scored = trials[(trials["skipped"] == 0) | (trials["isError"] == 1)]
+    (space) are left out, with or without an `e` mark."""
+    scored = trials[trials["skipped"] == 0]
     return (scored.groupby(["SubNum", "effector_name", "windowSize"], observed=True)["isError"]
             .mean().mul(100).rename("errorRate").reset_index())
 
@@ -202,13 +202,19 @@ def horizon_benefit(per_condition: pd.DataFrame, measure: str = "ET") -> pd.Data
     return pd.DataFrame(rows)
 
 
-def horizon_curve(w, asymptote, gain, tau):
-    """asymptote + gain * exp(-(w - 1) / tau): the value at w = 1 is asymptote + gain."""
-    return asymptote + gain * np.exp(-(w - 1) / tau)
+def horizon_curve(w, asymptote, benefit, tau):
+    """asymptote + benefit * exp(-(w - 1) / tau).
+
+    asymptote: the value when (practically) the whole sequence is visible.
+    benefit: how much slower w = 1 is than the asymptote (the value at w = 1 is asymptote + benefit).
+    tau: length constant in digits; every tau more digits visible removes 63% (1 - 1/e) of the
+    remaining benefit, so a larger tau means a slower approach to the asymptote.
+    """
+    return asymptote + benefit * np.exp(-(w - 1) / tau)
 
 
-def effective_horizon(per_condition: pd.DataFrame, measure: str = "meanIOI", criterion: float = 0.95) -> pd.DataFrame:
-    """Fit `measure` = asymptote + gain * exp(-(w - 1) / tau) per subject and effector.
+def effective_horizon(per_condition: pd.DataFrame, measure: str = "MT", criterion: float = 0.95) -> pd.DataFrame:
+    """Fit `measure` = asymptote + benefit * exp(-(w - 1) / tau) per subject and effector (see `horizon_curve`).
 
     The effective horizon is the window size at which `criterion` of the total benefit of seeing
     ahead (w = 1 to w -> infinity) is reached: 1 + tau * ln(1 / (1 - criterion)). Fits that fail
@@ -219,10 +225,10 @@ def effective_horizon(per_condition: pd.DataFrame, measure: str = "meanIOI", cri
         w, y = df["windowSize"].to_numpy(float), df[measure].to_numpy(float)
         try:
             (a, g, tau), _ = curve_fit(horizon_curve, w, y, p0=[y.min(), y.max() - y.min(), 1.0],
-                                       bounds=([0, 0, 0.05], [np.inf, np.inf, 20]))
+                                       bounds=([0, 0, 0.05], [np.inf, np.inf, 20]), maxfev=20000)
             horizon = 1 + tau * np.log(1 / (1 - criterion))
         except RuntimeError:
             a = g = tau = horizon = np.nan
-        rows.append({"SubNum": sub, "effector_name": eff, "asymptote": a, "gain": g, "tau": tau,
+        rows.append({"SubNum": sub, "effector_name": eff, "asymptote": a, "benefit": g, "tau": tau,
                      "effectiveHorizon": horizon})
     return pd.DataFrame(rows)

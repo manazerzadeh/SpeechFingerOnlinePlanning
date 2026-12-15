@@ -101,7 +101,7 @@ def plot_by_position(per_position, y="IOI", ylabel=None):
     return g
 
 
-def plot_horizon_fit(per_condition, fits, y="meanIOI", ylabel=None, ax=None):
+def plot_horizon_fit(per_condition, fits, y="MT", ylabel=None, ax=None):
     """Data and fitted exponential against window size, one colour per effector.
 
     Points: mean +/- SE across subjects of each subject's median `y`. Line: mean across subjects
@@ -119,7 +119,7 @@ def plot_horizon_fit(per_condition, fits, y="meanIOI", ylabel=None, ax=None):
         ax.errorbar(summary.index + offset, summary["mean"], yerr=summary["sem"], fmt="o", color=color,
                     capsize=0, label=EFFECTOR_TITLES[eff])
         f = fits[(fits["effector_name"] == eff)].dropna(subset=["tau"])
-        curves = np.array([utils.horizon_curve(w_grid, r.asymptote, r.gain, r.tau) for r in f.itertuples()])
+        curves = np.array([utils.horizon_curve(w_grid, r.asymptote, r.benefit, r.tau) for r in f.itertuples()])
         ax.plot(w_grid, curves.mean(axis=0), color=color)
         ax.plot(f["effectiveHorizon"].mean(), 0, marker="^", color=color, markersize=8,
                 transform=ax.get_xaxis_transform(), clip_on=False)
