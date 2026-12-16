@@ -147,3 +147,28 @@ def plot_paired_parameters(fits, params, labels=None):
         sns.despine(ax=ax, trim=True)
     fig.tight_layout()
     return fig
+
+
+def plot_effector_scatter(fits, params, labels=None, identity=()):
+    """One panel per fitted parameter: each subject's hand value (x) against their speech value (y),
+    marked with the subject number, with the least-squares line and Pearson r in the title.
+    Parameters listed in `identity` get the line speech = hand."""
+    labels = labels or params
+    fig, axes = plt.subplots(1, len(params), figsize=(3.4 * len(params), 3.4))
+    for ax, param, label in zip(np.atleast_1d(axes), params, labels):
+        wide = fits.pivot(index="SubNum", columns="effector_name", values=param).dropna()
+        x, y = wide["hand"].to_numpy(), wide["speech"].to_numpy()
+        ax.scatter(x, y, color="black", s=30, zorder=3)
+        for sub, xi, yi in zip(wide.index, x, y):
+            ax.annotate(str(sub), (xi, yi), xytext=(4, 4), textcoords="offset points", fontsize=9)
+        slope, intercept = np.polyfit(x, y, 1)
+        xs = np.array([x.min(), x.max()])
+        ax.plot(xs, intercept + slope * xs, color="gray", lw=1)
+        if param in identity:
+            lims = [min(x.min(), y.min()), max(x.max(), y.max())]
+            ax.plot(lims, lims, ls="--", color="lightgray", lw=1, zorder=0)
+        r = np.corrcoef(x, y)[0, 1]
+        ax.set(xlabel=f"Hand: {label}", ylabel=f"Speech: {label}", title=f"r = {r:.2f} (n = {len(wide)})")
+        sns.despine(ax=ax)
+    fig.tight_layout()
+    return fig

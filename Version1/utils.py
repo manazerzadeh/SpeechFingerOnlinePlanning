@@ -244,3 +244,38 @@ def compare_effectors(fits: pd.DataFrame, params) -> pd.DataFrame:
                      "hand": wide["hand"].mean(), "T": res["T"].iloc[0],
                      "p": res.filter(regex=r"^p[-_]val$").iloc[0, 0], "cohen_d": res["cohen_d"].iloc[0]})
     return pd.DataFrame(rows)
+
+
+def correlate_effectors(fits: pd.DataFrame, params) -> pd.DataFrame:
+    """Across-subject correlation of speech and hand values for each fitted parameter in `params`
+    (Pearson r with its 95% CI, and Spearman rho)."""
+    rows = []
+    for param in params:
+        wide = fits.pivot(index="SubNum", columns="effector_name", values=param).dropna()
+        pearson = pg.corr(wide["speech"], wide["hand"])
+        spearman = pg.corr(wide["speech"], wide["hand"], method="spearman")
+        rows.append({"parameter": param, "n": len(wide), "r": pearson["r"].iloc[0],
+                     "CI95": pearson.filter(regex=r"^CI95").iloc[0, 0],
+                     "p": pearson.filter(regex=r"^p[-_]val$").iloc[0, 0],
+                     "rho": spearman["r"].iloc[0], "p_rho": spearman.filter(regex=r"^p[-_]val$").iloc[0, 0]})
+    return pd.DataFrame(rows)
+
+
+def split_half_reliability(trials: pd.DataFrame, params, measure: str = "MT") -> pd.DataFrame:
+    """Split-half reliability of the fitted parameters: correct trials of each subject, effector and
+    window size are split alternately (1st, 3rd, ... vs 2nd, 4th, ...), the horizon curve is fitted
+    to each half, and the two halves are correlated across subjects. `spearman_brown` is the
+    reliability expected with all trials: 2r / (1 + r)."""
+    ok = correct_trials(trials).copy()
+    ok["half"] = ok.groupby(["SubNum", "effector_name", "windowSize"], observed=True).cumcount() % 2
+    halves = [effective_horizon(median_per_condition(ok[ok["half"] == h], measure), measure)
+              .set_index(["SubNum", "effector_name"]) for h in (0, 1)]
+    rows = []
+    for eff in EFFECTOR_ORDER:
+        for param in params:
+            pair = pd.concat([halves[0][param].xs(eff, level="effector_name"),
+                              halves[1][param].xs(eff, level="effector_name")], axis=1).dropna()
+            r = pair.corr().iloc[0, 1]
+            rows.append({"effector": eff, "parameter": param, "n": len(pair), "split_half_r": r,
+                         "spearman_brown": 2 * r / (1 + r)})
+    return pd.DataFrame(rows)
