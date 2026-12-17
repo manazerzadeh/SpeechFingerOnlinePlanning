@@ -202,6 +202,9 @@ def horizon_benefit(per_condition: pd.DataFrame, measure: str = "ET") -> pd.Data
     return pd.DataFrame(rows)
 
 
+TAU_BOUNDS = (0.05, 20)  # bounds of tau in the horizon fit (digits)
+
+
 def horizon_curve(w, asymptote, benefit, tau):
     """asymptote + benefit * exp(-(w - 1) / tau).
 
@@ -223,7 +226,7 @@ def fit_horizon_curve(w, y, criterion: float = 0.95) -> dict:
     w, y = np.asarray(w, float), np.asarray(y, float)
     try:
         (a, g, tau), _ = curve_fit(horizon_curve, w, y, p0=[y.min(), y.max() - y.min(), 1.0],
-                                   bounds=([0, 0, 0.05], [np.inf, np.inf, 20]), maxfev=20000)
+                                   bounds=([0, 0, TAU_BOUNDS[0]], [np.inf, np.inf, TAU_BOUNDS[1]]), maxfev=20000)
         horizon = 1 + tau * np.log(1 / (1 - criterion))
     except RuntimeError:
         a = g = tau = horizon = np.nan
@@ -313,29 +316,32 @@ def noise_sources(trials: pd.DataFrame, measure: str = "MT") -> dict:
     return sources
 
 
-def simulate_cell_medians(params: dict, source: dict, rng, by_window: bool = False) -> pd.DataFrame:
+def simulate_cell_medians(params: dict, source: dict, rng, by_window: bool = False,
+                          noise_scale: float = 1.0) -> pd.DataFrame:
     """Simulate one person's experiment and return the median of each window size.
 
     Each window size gets as many trials as the noise source had; each trial is
     `horizon_curve(w, **params)` plus a residual drawn with replacement from the source,
-    from all its residuals or, with `by_window`, only from that window size's.
+    from all its residuals or, with `by_window`, only from that window size's, multiplied by
+    `noise_scale`.
     """
     rows = []
     for w, n in source["n_trials"].items():
         pool = source["residuals_by_window"][w] if by_window else source["residuals"]
-        sim = horizon_curve(w, **params) + rng.choice(pool, size=n, replace=True)
+        sim = horizon_curve(w, **params) + noise_scale * rng.choice(pool, size=n, replace=True)
         rows.append({"windowSize": w, "value": np.median(sim)})
     return pd.DataFrame(rows)
 
 
 def parameter_recovery(sources: dict, ranges: dict, n_sim: int = 1000, by_window: bool = False,
-                       seed: int = 0) -> pd.DataFrame:
+                       noise_scale: float = 1.0, seed: int = 0) -> pd.DataFrame:
     """Parameter-recovery sweep for each effector in `ranges`.
 
     Each of `n_sim` simulated people gets asymptote, benefit and tau drawn independently and
     uniformly from `ranges[effector][param]` = (low, high), and the noise and trial counts of a
     real subject of that effector picked at random. The simulated cell medians are fitted with
-    `fit_horizon_curve`, as in the analysis. Returns one row per simulated person with the true
+    `fit_horizon_curve`, as in the analysis. `noise_scale` multiplies the residuals (1 = as measured).
+    Returns one row per simulated person with the true
     (`true_<param>`) and recovered (`<param>`) values and the subject whose noise was used.
     """
     rng = np.random.default_rng(seed)
@@ -345,7 +351,7 @@ def parameter_recovery(sources: dict, ranges: dict, n_sim: int = 1000, by_window
         for i in range(n_sim):
             true = {p: rng.uniform(*eff_ranges[p]) for p in HORIZON_PARAMS}
             noise_sub = subjects[rng.integers(len(subjects))]
-            medians = simulate_cell_medians(true, sources[(noise_sub, eff)], rng, by_window)
+            medians = simulate_cell_medians(true, sources[(noise_sub, eff)], rng, by_window, noise_scale)
             fit = fit_horizon_curve(medians["windowSize"], medians["value"])
             rows.append({"effector_name": eff, "sim": i, "noiseSubject": noise_sub,
                          **{f"true_{p}": v for p, v in true.items()}, **fit})
@@ -353,18 +359,20 @@ def parameter_recovery(sources: dict, ranges: dict, n_sim: int = 1000, by_window
 
 
 def recovery_summary(recovery: pd.DataFrame, params=HORIZON_PARAMS) -> pd.DataFrame:
-    """Per effector and parameter: correlation of true and recovered values, slope of recovered on
-    true, mean bias (recovered - true), RMSE and the share of failed fits."""
+    """Per effector and parameter: Pearson r of true and recovered values; slope and intercept of the
+    least-squares line of recovered on true (perfect recovery: slope 1, intercept 0); mean and median
+    error (recovered - true); and, for tau, the share of fits that end on one of its bounds."""
     rows = []
     for eff, df in recovery.groupby("effector_name", sort=False):
+        on_bound = (df["tau"] <= TAU_BOUNDS[0] + 1e-6) | (df["tau"] >= TAU_BOUNDS[1] - 1e-6)
         for p in params:
             ok = df[[f"true_{p}", p]].dropna()
             err = ok[p] - ok[f"true_{p}"]
-            rows.append({"effector": eff, "parameter": p,
-                         "r": ok.corr().iloc[0, 1],
-                         "slope": np.polyfit(ok[f"true_{p}"], ok[p], 1)[0],
-                         "bias": err.mean(), "rmse": np.sqrt((err ** 2).mean()),
-                         "failed_%": 100 * df[p].isna().mean()})
+            slope, intercept = np.polyfit(ok[f"true_{p}"], ok[p], 1)
+            rows.append({"effector": eff, "parameter": p, "r": ok.corr().iloc[0, 1],
+                         "slope": slope, "intercept": intercept,
+                         "mean_error": err.mean(), "median_error": err.median(),
+                         "on_bound_%": 100 * on_bound.mean() if p == "tau" else np.nan})
     return pd.DataFrame(rows)
 
 
@@ -389,3 +397,25 @@ def small_sample_correlations(recovery: pd.DataFrame, x: str, y: str, n: int, n_
             pick = vals[rng.choice(len(vals), size=n, replace=False)]
             rows.append({"effector_name": eff, "r": np.corrcoef(pick[:, 0], pick[:, 1])[0, 1]})
     return pd.DataFrame(rows)
+
+
+def median_standard_errors(trials: pd.DataFrame, measure: str = "MT", n_boot: int = 1000, seed: int = 0) -> pd.DataFrame:
+    """Bootstrap standard error of the median `measure` of every subject, effector and window-size
+    cell (correct trials resampled with replacement), with the cell's number of trials."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for (sub, eff, w), df in correct_trials(trials).groupby(["SubNum", "effector_name", "windowSize"], observed=True):
+        x = df[measure].to_numpy()
+        boot = np.median(rng.choice(x, size=(n_boot, len(x)), replace=True), axis=1)
+        rows.append({"SubNum": sub, "effector_name": eff, "windowSize": w, "n": len(x), "se_median": boot.std()})
+    return pd.DataFrame(rows)
+
+
+def curve_sensitivity(asymptote: float, benefit: float, tau: float, windows=WINDOW_SIZES) -> pd.DataFrame:
+    """How much the horizon curve changes at each window size per unit change of each parameter
+    (partial derivatives): the windows that carry information about that parameter."""
+    w = np.asarray(windows, float)
+    decay = np.exp(-(w - 1) / tau)
+    return pd.DataFrame({"asymptote": np.ones_like(w), "benefit": decay,
+                         "tau": benefit * (w - 1) / tau ** 2 * decay},
+                        index=pd.Index(windows, name="windowSize")).T

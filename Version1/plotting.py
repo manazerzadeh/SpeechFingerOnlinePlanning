@@ -174,31 +174,40 @@ def plot_effector_scatter(fits, params, labels=None, identity=()):
     return fig
 
 
-def plot_recovery(recovery, params=utils.HORIZON_PARAMS, labels=None, ylims=None):
-    """True (x) against recovered (y) values, one row per effector and one column per parameter,
-    with the identity line. `ylims` maps a parameter to y limits; recovered values outside them
-    are drawn on the edge as open triangles and counted in the title."""
+def plot_recovery(recovery, params=utils.HORIZON_PARAMS, labels=None, pad=0.15):
+    """True (x) against recovered (y) values, one row per effector and one column per parameter.
+
+    Both axes have the same limits (the range of true values, widened by `pad` of it on each side,
+    not below 0)
+    and the same scale. Dashed line: recovered = true; solid line: least-squares line of recovered on
+    true, with its slope, intercept and Pearson r. Recovered values outside the limits are drawn on
+    the edge as open triangles and counted."""
     labels = labels or params
-    ylims = ylims or {}
     effectors = [e for e in utils.EFFECTOR_ORDER if e in set(recovery["effector_name"])]
-    fig, axes = plt.subplots(len(effectors), len(params), figsize=(3.2 * len(params), 3.0 * len(effectors)),
+    fig, axes = plt.subplots(len(effectors), len(params), figsize=(3.3 * len(params), 3.4 * len(effectors)),
                              squeeze=False)
     for row, eff in zip(axes, effectors):
         df = recovery[recovery["effector_name"] == eff]
         for ax, param, label in zip(row, params, labels):
-            x, y = df[f"true_{param}"].to_numpy(), df[param].to_numpy()
-            lo, hi = ylims.get(param, (min(x.min(), np.nanmin(y)), max(x.max(), np.nanmax(y))))
+            ok = df[[f"true_{param}", param]].dropna()
+            x, y = ok[f"true_{param}"].to_numpy(), ok[param].to_numpy()
+            span = x.max() - x.min()
+            lo, hi = max(x.min() - pad * span, 0), x.max() + pad * span
             inside = (y >= lo) & (y <= hi)
             ax.scatter(x[inside], y[inside], s=6, alpha=0.3, color=EFFECTOR_COLORS[eff], linewidths=0)
             ax.scatter(x[~inside], np.clip(y[~inside], lo, hi), s=14, marker="^", facecolors="none",
                        edgecolors="gray", linewidths=0.6)
-            ax.plot([x.min(), x.max()], [x.min(), x.max()], color="black", lw=1, ls="--")
-            ax.set_ylim(lo - 0.02 * (hi - lo), hi + 0.02 * (hi - lo))
-            r = np.corrcoef(x[~np.isnan(y)], y[~np.isnan(y)])[0, 1]
-            title = f"{EFFECTOR_TITLES[eff]}: r = {r:.2f}"
+            ax.plot([lo, hi], [lo, hi], color="gray", lw=1, ls="--")
+            slope, intercept = np.polyfit(x, y, 1)
+            ax.plot([lo, hi], [intercept + slope * lo, intercept + slope * hi], color="black", lw=1.2)
+            r = np.corrcoef(x, y)[0, 1]
+            text = f"r = {r:.2f}\nslope = {slope:.2f}\nintercept = {intercept:.3g}"
             if (~inside).any():
-                title += f", {(~inside).sum()} off axis"
-            ax.set(xlabel=f"True {label}", ylabel=f"Recovered {label}", title=title)
+                text += f"\n{(~inside).sum()} off axis"
+            ax.text(0.03, 0.97, text, transform=ax.transAxes, va="top", ha="left", fontsize=8)
+            ax.set(xlim=(lo, hi), ylim=(lo, hi), xlabel=f"True {label}", ylabel=f"Recovered {label}",
+                   title=EFFECTOR_TITLES[eff])
+            ax.set_aspect("equal")
             ax.title.set_fontsize(10)
             sns.despine(ax=ax)
     fig.tight_layout()
