@@ -172,3 +172,69 @@ def plot_effector_scatter(fits, params, labels=None, identity=()):
         sns.despine(ax=ax)
     fig.tight_layout()
     return fig
+
+
+def plot_recovery(recovery, params=utils.HORIZON_PARAMS, labels=None, ylims=None):
+    """True (x) against recovered (y) values, one row per effector and one column per parameter,
+    with the identity line. `ylims` maps a parameter to y limits; recovered values outside them
+    are drawn on the edge as open triangles and counted in the title."""
+    labels = labels or params
+    ylims = ylims or {}
+    effectors = [e for e in utils.EFFECTOR_ORDER if e in set(recovery["effector_name"])]
+    fig, axes = plt.subplots(len(effectors), len(params), figsize=(3.2 * len(params), 3.0 * len(effectors)),
+                             squeeze=False)
+    for row, eff in zip(axes, effectors):
+        df = recovery[recovery["effector_name"] == eff]
+        for ax, param, label in zip(row, params, labels):
+            x, y = df[f"true_{param}"].to_numpy(), df[param].to_numpy()
+            lo, hi = ylims.get(param, (min(x.min(), np.nanmin(y)), max(x.max(), np.nanmax(y))))
+            inside = (y >= lo) & (y <= hi)
+            ax.scatter(x[inside], y[inside], s=6, alpha=0.3, color=EFFECTOR_COLORS[eff], linewidths=0)
+            ax.scatter(x[~inside], np.clip(y[~inside], lo, hi), s=14, marker="^", facecolors="none",
+                       edgecolors="gray", linewidths=0.6)
+            ax.plot([x.min(), x.max()], [x.min(), x.max()], color="black", lw=1, ls="--")
+            ax.set_ylim(lo - 0.02 * (hi - lo), hi + 0.02 * (hi - lo))
+            r = np.corrcoef(x[~np.isnan(y)], y[~np.isnan(y)])[0, 1]
+            title = f"{EFFECTOR_TITLES[eff]}: r = {r:.2f}"
+            if (~inside).any():
+                title += f", {(~inside).sum()} off axis"
+            ax.set(xlabel=f"True {label}", ylabel=f"Recovered {label}", title=title)
+            ax.title.set_fontsize(10)
+            sns.despine(ax=ax)
+    fig.tight_layout()
+    return fig
+
+
+def plot_parameter_correlations(matrices, title=None):
+    """Heatmap of a parameter correlation matrix per effector (as `utils.recovered_correlations` returns)."""
+    effectors = [e for e in utils.EFFECTOR_ORDER if e in matrices.index.get_level_values(0)]
+    fig, axes = plt.subplots(1, len(effectors), figsize=(3.6 * len(effectors), 3.0), squeeze=False)
+    for ax, eff in zip(axes[0], effectors):
+        sns.heatmap(matrices.loc[eff], vmin=-1, vmax=1, cmap="RdBu_r", annot=True, fmt=".2f",
+                    square=True, cbar=False, ax=ax)
+        ax.set(title=EFFECTOR_TITLES[eff], xlabel="", ylabel="")
+    if title:
+        fig.suptitle(title)
+    fig.tight_layout()
+    return fig
+
+
+def plot_null_correlations(null, observed=None, xlabel="r"):
+    """Histogram per effector of correlations expected by chance (`utils.small_sample_correlations`),
+    with the observed value as a vertical line when `observed` (effector -> r) is given."""
+    effectors = [e for e in utils.EFFECTOR_ORDER if e in set(null["effector_name"])]
+    fig, axes = plt.subplots(1, len(effectors), figsize=(3.4 * len(effectors), 2.8), squeeze=False, sharey=True)
+    for ax, eff in zip(axes[0], effectors):
+        r = null.loc[null["effector_name"] == eff, "r"]
+        ax.hist(r, bins=np.linspace(-1, 1, 41), color=EFFECTOR_COLORS[eff], alpha=0.7)
+        if observed is not None and eff in observed:
+            ax.axvline(observed[eff], color="black", lw=1.5)
+            p = (r.abs() >= abs(observed[eff])).mean()
+            ax.set_title(f"{EFFECTOR_TITLES[eff]}: observed r = {observed[eff]:.2f}, P(|r| ≥ obs) = {p:.3f}",
+                         fontsize=9)
+        else:
+            ax.set_title(EFFECTOR_TITLES[eff])
+        ax.set(xlabel=xlabel, ylabel="Simulated experiments")
+        sns.despine(ax=ax)
+    fig.tight_layout()
+    return fig

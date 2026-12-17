@@ -213,24 +213,30 @@ def horizon_curve(w, asymptote, benefit, tau):
     return asymptote + benefit * np.exp(-(w - 1) / tau)
 
 
-def effective_horizon(per_condition: pd.DataFrame, measure: str = "MT", criterion: float = 0.95) -> pd.DataFrame:
-    """Fit `measure` = asymptote + benefit * exp(-(w - 1) / tau) per subject and effector (see `horizon_curve`).
+def fit_horizon_curve(w, y, criterion: float = 0.95) -> dict:
+    """Least-squares fit of `horizon_curve` to values `y` at window sizes `w`.
 
-    The effective horizon is the window size at which `criterion` of the total benefit of seeing
-    ahead (w = 1 to w -> infinity) is reached: 1 + tau * ln(1 / (1 - criterion)). Fits that fail
-    give NaN.
+    Returns asymptote, benefit, tau and the effective horizon: the window size at which `criterion`
+    of the total benefit of seeing ahead (w = 1 to w -> infinity) is reached,
+    1 + tau * ln(1 / (1 - criterion)). A failed fit gives NaN.
     """
+    w, y = np.asarray(w, float), np.asarray(y, float)
+    try:
+        (a, g, tau), _ = curve_fit(horizon_curve, w, y, p0=[y.min(), y.max() - y.min(), 1.0],
+                                   bounds=([0, 0, 0.05], [np.inf, np.inf, 20]), maxfev=20000)
+        horizon = 1 + tau * np.log(1 / (1 - criterion))
+    except RuntimeError:
+        a = g = tau = horizon = np.nan
+    return {"asymptote": a, "benefit": g, "tau": tau, "effectiveHorizon": horizon}
+
+
+def effective_horizon(per_condition: pd.DataFrame, measure: str = "MT", criterion: float = 0.95) -> pd.DataFrame:
+    """Fit `measure` = asymptote + benefit * exp(-(w - 1) / tau) per subject and effector
+    (see `horizon_curve` and `fit_horizon_curve`)."""
     rows = []
     for (sub, eff), df in per_condition.groupby(["SubNum", "effector_name"], observed=True):
-        w, y = df["windowSize"].to_numpy(float), df[measure].to_numpy(float)
-        try:
-            (a, g, tau), _ = curve_fit(horizon_curve, w, y, p0=[y.min(), y.max() - y.min(), 1.0],
-                                       bounds=([0, 0, 0.05], [np.inf, np.inf, 20]), maxfev=20000)
-            horizon = 1 + tau * np.log(1 / (1 - criterion))
-        except RuntimeError:
-            a = g = tau = horizon = np.nan
-        rows.append({"SubNum": sub, "effector_name": eff, "asymptote": a, "benefit": g, "tau": tau,
-                     "effectiveHorizon": horizon})
+        fit = fit_horizon_curve(df["windowSize"], df[measure], criterion)
+        rows.append({"SubNum": sub, "effector_name": eff, **fit})
     return pd.DataFrame(rows)
 
 
@@ -278,4 +284,108 @@ def split_half_reliability(trials: pd.DataFrame, params, measure: str = "MT") ->
             r = pair.corr().iloc[0, 1]
             rows.append({"effector": eff, "parameter": param, "n": len(pair), "split_half_r": r,
                          "spearman_brown": 2 * r / (1 + r)})
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------
+# Parameter recovery
+# ----------------------------------------------------------------------------
+
+HORIZON_PARAMS = ["asymptote", "benefit", "tau"]
+
+
+def noise_sources(trials: pd.DataFrame, measure: str = "MT") -> dict:
+    """Trial-to-trial noise of every subject and effector, for simulating data like theirs.
+
+    For each (subject, effector): `residuals`, the correct trials' `measure` minus the median of
+    their window-size cell, pooled over window sizes; `residuals_by_window`, the same per window
+    size; and `n_trials`, the number of correct trials per window size.
+    """
+    ok = correct_trials(trials).copy()
+    cells = ["SubNum", "effector_name", "windowSize"]
+    ok["residual"] = ok[measure] - ok.groupby(cells, observed=True)[measure].transform("median")
+    sources = {}
+    for (sub, eff), df in ok.groupby(["SubNum", "effector_name"], observed=True):
+        by_window = {w: d["residual"].to_numpy() for w, d in df.groupby("windowSize")}
+        sources[(sub, eff)] = {"residuals": df["residual"].to_numpy(),
+                               "residuals_by_window": by_window,
+                               "n_trials": {w: len(r) for w, r in by_window.items()}}
+    return sources
+
+
+def simulate_cell_medians(params: dict, source: dict, rng, by_window: bool = False) -> pd.DataFrame:
+    """Simulate one person's experiment and return the median of each window size.
+
+    Each window size gets as many trials as the noise source had; each trial is
+    `horizon_curve(w, **params)` plus a residual drawn with replacement from the source,
+    from all its residuals or, with `by_window`, only from that window size's.
+    """
+    rows = []
+    for w, n in source["n_trials"].items():
+        pool = source["residuals_by_window"][w] if by_window else source["residuals"]
+        sim = horizon_curve(w, **params) + rng.choice(pool, size=n, replace=True)
+        rows.append({"windowSize": w, "value": np.median(sim)})
+    return pd.DataFrame(rows)
+
+
+def parameter_recovery(sources: dict, ranges: dict, n_sim: int = 1000, by_window: bool = False,
+                       seed: int = 0) -> pd.DataFrame:
+    """Parameter-recovery sweep for each effector in `ranges`.
+
+    Each of `n_sim` simulated people gets asymptote, benefit and tau drawn independently and
+    uniformly from `ranges[effector][param]` = (low, high), and the noise and trial counts of a
+    real subject of that effector picked at random. The simulated cell medians are fitted with
+    `fit_horizon_curve`, as in the analysis. Returns one row per simulated person with the true
+    (`true_<param>`) and recovered (`<param>`) values and the subject whose noise was used.
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    for eff, eff_ranges in ranges.items():
+        subjects = sorted(s for s, e in sources if e == eff)
+        for i in range(n_sim):
+            true = {p: rng.uniform(*eff_ranges[p]) for p in HORIZON_PARAMS}
+            noise_sub = subjects[rng.integers(len(subjects))]
+            medians = simulate_cell_medians(true, sources[(noise_sub, eff)], rng, by_window)
+            fit = fit_horizon_curve(medians["windowSize"], medians["value"])
+            rows.append({"effector_name": eff, "sim": i, "noiseSubject": noise_sub,
+                         **{f"true_{p}": v for p, v in true.items()}, **fit})
+    return pd.DataFrame(rows)
+
+
+def recovery_summary(recovery: pd.DataFrame, params=HORIZON_PARAMS) -> pd.DataFrame:
+    """Per effector and parameter: correlation of true and recovered values, slope of recovered on
+    true, mean bias (recovered - true), RMSE and the share of failed fits."""
+    rows = []
+    for eff, df in recovery.groupby("effector_name", sort=False):
+        for p in params:
+            ok = df[[f"true_{p}", p]].dropna()
+            err = ok[p] - ok[f"true_{p}"]
+            rows.append({"effector": eff, "parameter": p,
+                         "r": ok.corr().iloc[0, 1],
+                         "slope": np.polyfit(ok[f"true_{p}"], ok[p], 1)[0],
+                         "bias": err.mean(), "rmse": np.sqrt((err ** 2).mean()),
+                         "failed_%": 100 * df[p].isna().mean()})
+    return pd.DataFrame(rows)
+
+
+def recovered_correlations(recovery: pd.DataFrame, params=HORIZON_PARAMS, true: bool = False) -> pd.DataFrame:
+    """Correlation matrix of the recovered parameters (or, with `true`, of the true ones) per effector."""
+    cols = [f"true_{p}" for p in params] if true else list(params)
+    out = {eff: df[cols].dropna().corr().set_axis(params, axis=0).set_axis(params, axis=1)
+           for eff, df in recovery.groupby("effector_name", sort=False)}
+    return pd.concat(out, names=["effector_name", "parameter"])
+
+
+def small_sample_correlations(recovery: pd.DataFrame, x: str, y: str, n: int, n_draws: int = 5000,
+                              seed: int = 0) -> pd.DataFrame:
+    """Distribution of the correlation between recovered `x` and `y` in groups of `n` simulated people
+    drawn without replacement, per effector: what an experiment with n subjects would see when the
+    true parameters are independent."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for eff, df in recovery.groupby("effector_name", sort=False):
+        vals = df[[x, y]].dropna().to_numpy()
+        for _ in range(n_draws):
+            pick = vals[rng.choice(len(vals), size=n, replace=False)]
+            rows.append({"effector_name": eff, "r": np.corrcoef(pick[:, 0], pick[:, 1])[0, 1]})
     return pd.DataFrame(rows)

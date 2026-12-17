@@ -26,7 +26,8 @@ Effector codes in the `.dat` files: 0 = speech, 2 = right hand. Speech onsets an
 |------|---------|
 | `TargetFileMaker.ipynb` | Builds the `.tgt` target files into `TargetFiles/` and estimates session length and usable trials |
 | `Analysis.ipynb` | Error rates, ET/RT/MT by window size and effector, effective horizon per effector, inter-onset intervals and durations by position |
-| `utils.py` | Data loading, trial labelling, summaries, statistics and the effective-horizon fit |
+| `ParameterRecovery.ipynb` | Parameter recovery of the effective-horizon fit: simulated people with independent true asymptote, benefit and τ, real subjects' noise and trial counts; true vs recovered values and correlations the fit creates between parameters |
+| `utils.py` | Data loading, trial labelling, summaries, statistics, the effective-horizon fit and the parameter-recovery simulation |
 | `plotting.py` | Figure style and plotting functions |
 
 `SFOP1/` (raw data), `TargetFiles/` and `Figs/` are gitignored. Re-running `TargetFileMaker.ipynb` regenerates the same target files (one fixed seed per subject).
