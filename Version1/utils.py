@@ -317,44 +317,82 @@ def noise_sources(trials: pd.DataFrame, measure: str = "MT") -> dict:
 
 
 def simulate_cell_medians(params: dict, source: dict, rng, by_window: bool = False,
-                          noise_scale: float = 1.0) -> pd.DataFrame:
+                          noise_scale: float = 1.0, n_trials: dict = None) -> pd.DataFrame:
     """Simulate one person's experiment and return the median of each window size.
 
-    Each window size gets as many trials as the noise source had; each trial is
-    `horizon_curve(w, **params)` plus a residual drawn with replacement from the source,
-    from all its residuals or, with `by_window`, only from that window size's, multiplied by
-    `noise_scale`.
+    Each window size gets `n_trials[w]` trials (default: as many as the noise source had); each trial
+    is `horizon_curve(w, **params)` plus a residual drawn with replacement from the source, from all
+    its residuals or, with `by_window`, only from that window size's, multiplied by `noise_scale`.
     """
+    n_trials = n_trials or source["n_trials"]
     rows = []
-    for w, n in source["n_trials"].items():
+    for w, n in n_trials.items():
         pool = source["residuals_by_window"][w] if by_window else source["residuals"]
         sim = horizon_curve(w, **params) + noise_scale * rng.choice(pool, size=n, replace=True)
         rows.append({"windowSize": w, "value": np.median(sim)})
     return pd.DataFrame(rows)
 
 
+def scenario_trial_counts(source: dict, n_trials=None, trial_scale: float = 1.0) -> dict:
+    """Correct trials per window size for a simulated person: `n_trials` for every window size if
+    given, otherwise the noise source's counts multiplied by `trial_scale` (rounded)."""
+    if n_trials is not None:
+        return {w: int(n_trials) for w in source["n_trials"]}
+    return {w: max(int(round(n * trial_scale)), 1) for w, n in source["n_trials"].items()}
+
+
 def parameter_recovery(sources: dict, ranges: dict, n_sim: int = 1000, by_window: bool = False,
-                       noise_scale: float = 1.0, seed: int = 0) -> pd.DataFrame:
+                       noise_scale: float = 1.0, n_trials: dict = None, trial_scale: dict = None,
+                       split_half: bool = False, seed: int = 0) -> pd.DataFrame:
     """Parameter-recovery sweep for each effector in `ranges`.
 
     Each of `n_sim` simulated people gets asymptote, benefit and tau drawn independently and
     uniformly from `ranges[effector][param]` = (low, high), and the noise and trial counts of a
     real subject of that effector picked at random. The simulated cell medians are fitted with
     `fit_horizon_curve`, as in the analysis. `noise_scale` multiplies the residuals (1 = as measured).
-    Returns one row per simulated person with the true
-    (`true_<param>`) and recovered (`<param>`) values and the subject whose noise was used.
+
+    Trial counts per window size come from the noise subject unless `n_trials[effector]` gives a fixed
+    number of correct trials per window size, or `trial_scale[effector]` multiplies the subject's counts
+    (e.g. 2 for two days of data). With `split_half`, the person is also simulated twice more with half
+    the trials each (independent draws) and both halves are fitted, giving `<param>_half1` and
+    `<param>_half2` for split-half reliability.
+
+    Returns one row per simulated person with the true (`true_<param>`) and recovered (`<param>`)
+    values, the subject whose noise was used and the mean number of trials per window size.
     """
     rng = np.random.default_rng(seed)
+    n_trials, trial_scale = n_trials or {}, trial_scale or {}
     rows = []
     for eff, eff_ranges in ranges.items():
         subjects = sorted(s for s, e in sources if e == eff)
         for i in range(n_sim):
             true = {p: rng.uniform(*eff_ranges[p]) for p in HORIZON_PARAMS}
             noise_sub = subjects[rng.integers(len(subjects))]
-            medians = simulate_cell_medians(true, sources[(noise_sub, eff)], rng, by_window, noise_scale)
+            source = sources[(noise_sub, eff)]
+            counts = scenario_trial_counts(source, n_trials.get(eff), trial_scale.get(eff, 1.0))
+            medians = simulate_cell_medians(true, source, rng, by_window, noise_scale, counts)
             fit = fit_horizon_curve(medians["windowSize"], medians["value"])
-            rows.append({"effector_name": eff, "sim": i, "noiseSubject": noise_sub,
-                         **{f"true_{p}": v for p, v in true.items()}, **fit})
+            row = {"effector_name": eff, "sim": i, "noiseSubject": noise_sub,
+                   "trialsPerWindow": np.mean(list(counts.values())),
+                   **{f"true_{p}": v for p, v in true.items()}, **fit}
+            if split_half:
+                half = {w: max(n // 2, 1) for w, n in counts.items()}
+                for h in (1, 2):
+                    m = simulate_cell_medians(true, source, rng, by_window, noise_scale, half)
+                    row.update({f"{p}_half{h}": v for p, v in
+                                fit_horizon_curve(m["windowSize"], m["value"]).items()})
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def simulated_split_half(recovery: pd.DataFrame, params=HORIZON_PARAMS) -> pd.DataFrame:
+    """Split-half reliability in a sweep run with `split_half=True`: per effector and parameter, the
+    correlation of the two half-data fits across simulated people and its Spearman-Brown value."""
+    rows = []
+    for eff, df in recovery.groupby("effector_name", sort=False):
+        for p in params:
+            r = df[f"{p}_half1"].corr(df[f"{p}_half2"])
+            rows.append({"effector": eff, "parameter": p, "split_half_r": r, "spearman_brown": 2 * r / (1 + r)})
     return pd.DataFrame(rows)
 
 
