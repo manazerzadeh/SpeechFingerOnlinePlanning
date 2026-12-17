@@ -174,14 +174,15 @@ def plot_effector_scatter(fits, params, labels=None, identity=()):
     return fig
 
 
-def plot_recovery(recovery, params=utils.HORIZON_PARAMS, labels=None, pad=0.15):
+def plot_recovery(recovery, params=utils.HORIZON_PARAMS, labels=None, pad=0.15, full_range=False):
     """True (x) against recovered (y) values, one row per effector and one column per parameter.
 
     Both axes have the same limits (the range of true values, widened by `pad` of it on each side,
     not below 0)
     and the same scale. Dashed line: recovered = true; solid line: least-squares line of recovered on
     true, with its slope, intercept and Pearson r. Recovered values outside the limits are drawn on
-    the edge as open triangles and counted."""
+    the edge as open triangles and counted. With `full_range`, the limits cover all true and recovered
+    values instead, so every point is shown."""
     labels = labels or params
     effectors = [e for e in utils.EFFECTOR_ORDER if e in set(recovery["effector_name"])]
     fig, axes = plt.subplots(len(effectors), len(params), figsize=(3.3 * len(params), 3.4 * len(effectors)),
@@ -192,7 +193,11 @@ def plot_recovery(recovery, params=utils.HORIZON_PARAMS, labels=None, pad=0.15):
             ok = df[[f"true_{param}", param]].dropna()
             x, y = ok[f"true_{param}"].to_numpy(), ok[param].to_numpy()
             span = x.max() - x.min()
-            lo, hi = max(x.min() - pad * span, 0), x.max() + pad * span
+            if full_range:
+                lo, hi = min(x.min(), y.min()), max(x.max(), y.max())
+                lo, hi = max(lo - 0.03 * (hi - lo), 0), hi + 0.03 * (hi - lo)
+            else:
+                lo, hi = max(x.min() - pad * span, 0), x.max() + pad * span
             inside = (y >= lo) & (y <= hi)
             ax.scatter(x[inside], y[inside], s=6, alpha=0.3, color=EFFECTOR_COLORS[eff], linewidths=0)
             ax.scatter(x[~inside], np.clip(y[~inside], lo, hi), s=14, marker="^", facecolors="none",
